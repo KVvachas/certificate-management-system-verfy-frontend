@@ -26,6 +26,37 @@ export function formatCertificateDate(dateInput) {
   return String(dateInput);
 }
 
+function formatScheduleDate(dateInput) {
+  if (!dateInput) return "";
+
+  const input = String(dateInput);
+  const dateParts = input.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  const date = dateParts
+    ? new Date(Number(dateParts[1]), Number(dateParts[2]) - 1, Number(dateParts[3]), 12)
+    : new Date(dateInput);
+
+  if (Number.isNaN(date.getTime())) return input;
+
+  return date.toLocaleDateString("en-GB", {
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  });
+}
+
+export function formatProgramDateRange(program, event) {
+  const start = program?.startDateTime || event?.startDate;
+  const end = program?.endDateTime || event?.endDate;
+  const formattedStart = formatScheduleDate(start);
+  const formattedEnd = formatScheduleDate(end);
+
+  if (!formattedStart && !formattedEnd) return "";
+  if (!formattedStart) return `Until ${formattedEnd}`;
+  if (!formattedEnd || formattedStart === formattedEnd) return formattedStart;
+
+  return `${formattedStart} – ${formattedEnd}`;
+}
+
 /**
  * Returns dynamic action text based on the program data
  * Defaults to the universal phrase: "participating in / completing / receiving recognition for"
@@ -73,6 +104,7 @@ export function generateUniversalCertificateHtml({ cert, program, event, origin 
   const evName = event?.name || "Event";
   const orgName = event?.organizer || "College of Engineering Poonjar";
   const dateFormatted = formatCertificateDate(cert?.issuedDate);
+  const programDateRange = formatProgramDateRange(program, event);
   const actionPhrase = getActionPhrase(program);
 
   const baseUrl = origin || (typeof window !== "undefined" ? window.location.origin : "https://central-verification.vercel.app");
@@ -278,6 +310,28 @@ export function generateUniversalCertificateHtml({ cert, program, event, origin 
       color: #0F172A;
       letter-spacing: 0.02em;
       margin-bottom: 12px;
+    }
+
+    .cert-program-dates {
+      display: inline-grid;
+      gap: 3px;
+      margin: 0 auto 18px;
+      padding: 8px 15px;
+      border: 1px solid #BFDBFE;
+      border-radius: 999px;
+      background: #EFF6FF;
+      color: #1E40AF;
+    }
+
+    .cert-program-dates span {
+      font-size: 9px;
+      font-weight: 800;
+      text-transform: uppercase;
+    }
+
+    .cert-program-dates strong {
+      font-size: 13px;
+      font-weight: 700;
     }
 
     .cert-conducted-label {
@@ -496,6 +550,7 @@ export function generateUniversalCertificateHtml({ cert, program, event, origin 
 
     <p class="cert-purpose">for ${actionPhrase}</p>
     <div class="cert-program">${progName}</div>
+    ${programDateRange ? `<div class="cert-program-dates"><span>Program dates</span><strong>${programDateRange}</strong></div>` : ""}
 
     <p class="cert-conducted-label">conducted as part of</p>
     <div class="cert-event">${evName}</div>
@@ -567,7 +622,7 @@ export async function downloadCertificateHtmlFile({ cert, program, event, origin
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 /**

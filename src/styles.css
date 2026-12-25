@@ -1422,6 +1422,75 @@ button:disabled { opacity: .45; cursor: not-allowed; box-shadow: none; }
   flex-wrap: wrap;
 }
 
+.result.valid {
+  position: relative;
+  overflow: hidden;
+  padding-top: 36px;
+}
+.result.valid::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 4px;
+  background: linear-gradient(90deg, #15803D 0%, #16A34A 42%, #2563EB 100%);
+}
+.credential-intro {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  margin-top: 26px;
+  padding: 24px 26px;
+  border: 1px solid #D7E7F5;
+  border-radius: var(--r-md);
+  background: linear-gradient(110deg, #F0F7FF 0%, #F8FAFC 60%, #F0FDF4 100%);
+}
+.credential-recipient { min-width: 0; }
+.credential-recipient > span { color: var(--blue-dark); font-size: 10px; font-weight: 800; }
+.credential-recipient h3 {
+  margin-top: 7px;
+  color: var(--ink);
+  font-family: var(--font-display);
+  font-size: 30px;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+.credential-recipient p { margin-top: 7px; color: var(--muted); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.credential-seal {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 10px;
+  padding-left: 22px;
+  border-left: 1px solid #CFE2D6;
+  color: var(--green);
+}
+.credential-seal span { display: grid; gap: 2px; color: var(--muted); font-size: 10px; }
+.credential-seal strong { color: #166534; font-size: 13px; }
+.result.valid .detail-grid { margin-top: 18px; }
+.result.valid .token-strip { margin-top: 22px; }
+.result.valid .cert-download-banner { border-color: #CFE2D6; background: linear-gradient(110deg, #F0FDF4 0%, #F8FAFC 68%, #EFF6FF 100%); }
+.certificate-includes { display: block; margin-top: 7px; color: var(--muted); font-size: 11px; line-height: 1.45; }
+.cdb-buttons .download-btn { min-height: 46px; padding: 13px 18px; font-size: 13px; }
+.btn-action-cert:focus-visible { outline: 3px solid #93C5FD; outline-offset: 3px; }
+
+@media (max-width: 620px) {
+  .result.valid { padding: 30px 20px 20px; }
+  .credential-intro { align-items: flex-start; flex-direction: column; padding: 20px; }
+  .credential-recipient h3 { font-size: 25px; }
+  .credential-seal { width: 100%; padding: 13px 0 0; border-left: 0; border-top: 1px solid #CFE2D6; }
+  .cert-download-banner { align-items: stretch; padding: 18px; }
+  .cdb-buttons { width: 100%; }
+  .cdb-buttons button { flex: 1 1 auto; justify-content: center; }
+  .topbar { gap: 8px; padding: 0 14px; }
+  .topbar nav { gap: 0; }
+  .topbar nav .nav-link { display: none; }
+  .nav-cta { padding: 8px 10px; font-size: 11px; white-space: nowrap; }
+  .brand { min-width: 0; gap: 8px; }
+  .brand img { width: 34px; height: 34px; }
+  .brand strong { font-size: 12px; }
+}
+
 /* Certificate Preview Modal */
 .cert-modal-backdrop {
   position: fixed;

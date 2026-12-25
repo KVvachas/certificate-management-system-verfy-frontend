@@ -15,6 +15,8 @@ import {
   downloadCertificateHtmlFile,
   printCertificate,
   generateQrDataUrl,
+  formatCertificateDate,
+  formatProgramDateRange,
 } from "./universalCertificate.js";
 
 const API = import.meta.env.VITE_CENTRAL_API_URL || "/api/v1";
@@ -554,7 +556,7 @@ function CertificatePreviewModal({ isOpen, onClose, result, onDownload, onPrint 
               onClick={() => onDownload && onDownload(result)}
               title="Download standalone universal .html certificate"
             >
-              <Download size={15} /> Download .HTML
+              <Download size={15} /> Download certificate
             </button>
             <a
               className="btn-action-modal external"
@@ -1354,7 +1356,7 @@ function VerifyPage() {
       event: res.event,
     });
     recordDownloadActivity(cert, res.event?.name || res.program?.name);
-    setToastMessage(`✓ Official universal certificate (.html) downloaded for ${cert.recipientName}`);
+    setToastMessage(`Certificate downloaded for ${cert.recipientName}`);
     setTimeout(() => setToastMessage(""), 5000);
   }
 
@@ -1494,6 +1496,8 @@ function VerifyPage() {
 function Result({ result, onPreview, onPrint, onDownload }) {
   const valid = result.verified;
   const revoked = result.certificate?.status === "REVOKED";
+  const programDateRange = formatProgramDateRange(result.program, result.event);
+  const venue = result.program?.venue || result.event?.venue;
   return (
     <section className={`result ${valid ? "valid" : "revoked"}`}>
       <div className="result-heading">
@@ -1522,40 +1526,26 @@ function Result({ result, onPreview, onPrint, onDownload }) {
           </p>
         </div>
 
-        {valid && (
-          <div className="result-download-action">
-            <div className="result-actions-cluster">
-              <button
-                type="button"
-                className="btn-action-cert preview-btn"
-                onClick={() => onPreview && onPreview(result)}
-                title="Preview certificate in HTML"
-              >
-                <Eye size={15} /> Preview HTML
-              </button>
-              <button
-                type="button"
-                className="btn-action-cert print-btn"
-                onClick={() => onPrint && onPrint(result)}
-                title="Print or Save as PDF"
-              >
-                <Printer size={15} /> Print / PDF
-              </button>
-              <button
-                type="button"
-                className="btn-action-cert download-btn"
-                onClick={() => onDownload && onDownload(result)}
-                title="Download standalone HTML certificate"
-              >
-                <Download size={15} /> Download .HTML
-              </button>
-            </div>
-          </div>
-        )}
       </div>
 
       {result.certificate && (
         <>
+          {valid && (
+            <div className="credential-intro">
+              <div className="credential-recipient">
+                <span>OFFICIALLY AWARDED TO</span>
+                <h3>{result.certificate.recipientName || "Certificate recipient"}</h3>
+                <p>
+                  {result.program?.name || "Verified certificate"}
+                  {result.event?.name ? ` · ${result.event.name}` : ""}
+                </p>
+              </div>
+              <div className="credential-seal">
+                <ShieldCheck size={20} />
+                <span><strong>Authentic</strong>Verified record</span>
+              </div>
+            </div>
+          )}
           <div className="token-strip">
             <span>Verification Token</span>
             <strong className="mono">
@@ -1563,11 +1553,20 @@ function Result({ result, onPreview, onPrint, onDownload }) {
             </strong>
           </div>
           <div className="detail-grid">
-            <Detail label="Participant" value={result.certificate.recipientName} />
+            {!valid && <Detail label="Participant" value={result.certificate.recipientName} />}
             <Detail label="Certificate Number" value={result.certificate.certificateNumber} mono />
             <Detail label="Program" value={result.program?.name} />
             <Detail label="Event" value={result.event?.name} />
-            <Detail label="Issued On" value={result.certificate.issuedDate} />
+            <Detail label="Program Dates" value={programDateRange} />
+            <Detail label="Venue" value={venue} />
+            <Detail
+              label="Issued On"
+              value={
+                result.certificate.issuedDate
+                  ? formatCertificateDate(result.certificate.issuedDate)
+                  : null
+              }
+            />
             <Detail label="Status" value={result.certificate.status} />
           </div>
 
@@ -1576,33 +1575,36 @@ function Result({ result, onPreview, onPrint, onDownload }) {
               <div className="cdb-info">
                 <Award size={22} className="cdb-icon" />
                 <div>
-                  <strong>Universal Official Certificate Ready</strong>
+                  <strong>Your certificate is ready</strong>
                   <p>
-                    Issued to <strong>{result.certificate.recipientName}</strong> for <strong>{result.program?.name}</strong> at <strong>{result.event?.name}</strong> by <strong>{result.event?.organizer || "College of Engineering Poonjar"}</strong>.
+                    Download your verified certificate, preview it, or print and save it as a PDF.
                   </p>
+                  <span className="certificate-includes">Includes the program dates and a QR link to verify authenticity.</span>
                 </div>
               </div>
               <div className="cdb-buttons">
                 <button
                   type="button"
+                  className="btn-action-cert download-btn"
+                  onClick={() => onDownload && onDownload(result)}
+                  title="Download standalone certificate"
+                >
+                  <Download size={15} /> Download certificate
+                </button>
+                <button
+                  type="button"
                   className="btn-action-cert preview-btn"
                   onClick={() => onPreview && onPreview(result)}
                 >
-                  <Eye size={15} /> Preview HTML
+                  <Eye size={15} /> Preview
                 </button>
                 <button
                   type="button"
                   className="btn-action-cert print-btn"
                   onClick={() => onPrint && onPrint(result)}
+                  title="Print or save as PDF"
                 >
-                  <Printer size={15} /> Print / PDF
-                </button>
-                <button
-                  type="button"
-                  className="btn-action-cert download-btn"
-                  onClick={() => onDownload && onDownload(result)}
-                >
-                  <Download size={15} /> Download .HTML
+                  <Printer size={15} /> Print / Save as PDF
                 </button>
               </div>
             </div>
