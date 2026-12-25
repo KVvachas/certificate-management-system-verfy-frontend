@@ -1663,27 +1663,112 @@ function ImportPage() {
   const [file, setFile] = useState(null);
   const [key, setKey] = useState("local-dev-import-key");
   const [preview, setPreview] = useState(null);
+  const [sourcePackage, setSourcePackage] = useState(null);
+  const [actions, setActions] = useState({});
+  const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState("ALL");
+  const [page, setPage] = useState(0);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
+  const rowsPerPage = 50;
+
+  const certificateRows = preview?.certificates || [];
+  const selectedCount = certificateRows.filter((row) => {
+    const action = actions[row.index] || (row.status === "NEW" ? "IMPORT" : "SKIP");
+    return action === "IMPORT" || action === "REPLACE";
+  }).length;
+  const filteredRows = certificateRows.filter((row) => {
+    const action = actions[row.index] || (row.status === "NEW" ? "IMPORT" : "SKIP");
+    const matchesFilter =
+      filter === "ALL" ||
+      (filter === "NEW" && row.status === "NEW") ||
+      (filter === "CONFLICTS" && ["CONFLICT", "CONFLICT_IN_PACKAGE"].includes(row.status)) ||
+      (filter === "DUPLICATES" && row.status === "DUPLICATE_IN_PACKAGE") ||
+      (filter === "ALREADY" && row.status === "ALREADY_IMPORTED");
+    const query = search.trim().toLowerCase();
+    const matchesSearch = !query || [
+      row.certificateNumber,
+      row.verificationToken,
+      row.reason,
+      row.status,
+    ].some((value) => String(value || "").toLowerCase().includes(query));
+    return matchesFilter && matchesSearch;
+  });
+  const pageCount = Math.max(1, Math.ceil(filteredRows.length / rowsPerPage));
+  const visibleRows = filteredRows.slice(page * rowsPerPage, (page + 1) * rowsPerPage);
+
+  function setBulkAction(action, predicate = () => true) {
+    setActions((current) => {
+      const next = { ...current };
+      certificateRows.forEach((row) => {
+        if (predicate(row)) next[row.index] = action;
+      });
+      return next;
+    });
+  }
+
+  function setRowAction(row, action) {
+    setActions((current) => {
+      const next = { ...current };
+      if (action !== "SKIP") {
+        certificateRows.forEach((other) => {
+          if (
+            other.index !== row.index &&
+            (other.verificationToken === row.verificationToken ||
+              other.certificateNumber === row.certificateNumber)
+          ) {
+            next[other.index] = "SKIP";
+          }
+        });
+      }
+      next[row.index] = action;
+      return next;
+    });
+  }
 
   async function send(path) {
     if (!file) return setMessage("Choose a version 3 JSON package first.");
+    if (!path) {
+      const replaceCount = certificateRows.filter(
+        (row) => actions[row.index] === "REPLACE"
+      ).length;
+      if (
+        replaceCount > 0 &&
+        !window.confirm(`Replace ${replaceCount} existing certificate record${replaceCount === 1 ? "" : "s"}? This updates the current verification record.`)
+      ) {
+        return;
+      }
+    }
     setBusy(true);
     setMessage("");
     let text;
+    let packageData;
     try {
       text = await file.text();
-      JSON.parse(text);
+      packageData = JSON.parse(text);
     } catch (e) {
       setBusy(false);
       return setMessage("The selected file is not valid JSON.");
     }
     try {
       const endpoint = path ? `${API}/admin/import/${path}` : `${API}/admin/import`;
+      const requestBody = path
+        ? text
+        : JSON.stringify({
+            package: packageData,
+            options: {
+              certificateActions: certificateRows.map((row) => ({
+                index: row.index,
+                verificationToken: row.verificationToken,
+                certificateNumber: row.certificateNumber,
+                action: actions[row.index] || (row.status === "NEW" ? "IMPORT" : "SKIP"),
+              })),
+            },
+          });
       const response = await fetch(endpoint, {
         method: "POST",
         headers: { "x-admin-key": key, "Content-Type": "application/json" },
-        body: text,
+        body: requestBody,
       });
       let body = {};
       const ct = response.headers.get("content-type");
@@ -1712,6 +1797,18 @@ function ImportPage() {
         throw new Error(body.message || body.errors?.join(" ") || `HTTP ${response.status}: Request failed.`);
       }
       setPreview(body);
+      if (path === "preview") {
+        setSourcePackage(packageData);
+        setActions(Object.fromEntries(
+          (body.certificates || []).map((row) => [
+            row.index,
+            row.status === "NEW" ? "IMPORT" : "SKIP",
+          ])
+        ));
+        setPage(0);
+      } else {
+        setSourcePackage(null);
+      }
       setMessage(
         path === "preview"
           ? "Package validated. Review the counts before importing."
@@ -1756,7 +1853,13 @@ function ImportPage() {
           <input
             type="file"
             accept="application/json,.json"
-            onChange={(event) => setFile(event.target.files?.[0] || null)}
+            onChange={(event) => {
+              setFile(event.target.files?.[0] || null);
+              setPreview(null);
+              setSourcePackage(null);
+              setActions({});
+              setMessage("");
+            }}
           />
         </div>
         <label>
@@ -1773,9 +1876,9 @@ function ImportPage() {
           </button>
           <button
             onClick={() => send("")}
-            disabled={busy || !preview || preview.status === "CONFLICTS"}
+            disabled={busy || !sourcePackage || !preview || selectedCount === 0}
           >
-            <LockKeyhole size={16} /> Commit import
+            <LockKeyhole size={16} /> Commit {selectedCount} selected
           </button>
         </div>
         {preview?.security && (
@@ -1791,7 +1894,14 @@ function ImportPage() {
       </section>
       {preview?.summary && (
         <section className="summary">
-          <div className="eyebrow">IMPORT SUMMARY</div>
+          <div className="import-review-heading">
+            <div>
+              <div className="eyebrow">IMPORT REVIEW</div>
+              <h2>{sourcePackage ? "Resolve records before import" : "Import result"}</h2>
+              <p>New records are selected by default. Duplicates and existing matches are skipped unless you choose otherwise.</p>
+            </div>
+            {sourcePackage && <strong className="selected-count">{selectedCount} selected</strong>}
+          </div>
           <div className="summary-grid">
             {Object.entries(preview.summary).map(([label, value]) => (
               <div key={label}>
@@ -1800,8 +1910,105 @@ function ImportPage() {
               </div>
             ))}
           </div>
-          {preview.conflicts?.length > 0 && (
-            <pre>{JSON.stringify(preview.conflicts, null, 2)}</pre>
+          {certificateRows.length > 0 && (
+            <div className="certificate-review">
+              <div className="review-toolbar">
+                <label className="review-search">
+                  <Search size={16} />
+                  <input
+                    value={search}
+                    onChange={(event) => {
+                      setSearch(event.target.value);
+                      setPage(0);
+                    }}
+                    placeholder="Search number, token, or issue"
+                    aria-label="Search certificates"
+                  />
+                </label>
+                <select
+                  value={filter}
+                  onChange={(event) => {
+                    setFilter(event.target.value);
+                    setPage(0);
+                  }}
+                  aria-label="Filter certificate rows"
+                >
+                  <option value="ALL">All records</option>
+                  <option value="NEW">New</option>
+                  <option value="CONFLICTS">Conflicts</option>
+                  <option value="DUPLICATES">Package duplicates</option>
+                  <option value="ALREADY">Already imported</option>
+                </select>
+              </div>
+              {sourcePackage && (
+                <div className="review-actions">
+                  <button type="button" className="secondary" onClick={() => setBulkAction("IMPORT", (row) => row.status === "NEW")}>
+                    <Check size={15} /> Select new
+                  </button>
+                  <button type="button" className="secondary" onClick={() => setBulkAction("SKIP")}>
+                    <X size={15} /> Deselect all
+                  </button>
+                  <button type="button" className="secondary" onClick={() => setBulkAction("REPLACE", (row) => row.status === "CONFLICT" && row.databaseStatus === "CONFLICT" && row.replaceable)}>
+                    <RefreshCw size={15} /> Replace safe conflicts
+                  </button>
+                </div>
+              )}
+              <div className="review-list">
+                {visibleRows.map((row) => {
+                  const action = actions[row.index] || (row.status === "NEW" ? "IMPORT" : "SKIP");
+                  const canImport = row.databaseStatus === "NEW" && [
+                    "NEW",
+                    "DUPLICATE_IN_PACKAGE",
+                    "CONFLICT_IN_PACKAGE",
+                  ].includes(row.status);
+                  const canReplace = row.databaseStatus === "CONFLICT" && row.replaceable;
+                  const selectable = canImport || canReplace;
+                  return (
+                    <article className="review-row" key={`${row.index}-${row.verificationToken}`}>
+                      <div className="review-row-main">
+                        <div className="review-row-title">
+                          <strong>{row.certificateNumber || "No certificate number"}</strong>
+                          <span className={`import-status status-${row.status.toLowerCase().replaceAll("_", "-")}`}>
+                            {row.status.replaceAll("_", " ")}
+                          </span>
+                        </div>
+                        <code>{row.verificationToken}</code>
+                        <p>{row.reason}</p>
+                        {row.existingCertificateNumber && <small>Current certificate number: {row.existingCertificateNumber}</small>}
+                        {row.duplicateOf !== undefined && <small>Duplicate of package row {row.duplicateOf + 1}</small>}
+                      </div>
+                      <label className="review-choice">
+                        <span>Resolution</span>
+                        {selectable ? (
+                          <select
+                            value={action}
+                            onChange={(event) => setRowAction(row, event.target.value)}
+                            aria-label={`Resolution for ${row.certificateNumber}`}
+                          >
+                            <option value="SKIP">Skip this row</option>
+                            {canImport && <option value="IMPORT">Import this row</option>}
+                            {canReplace && <option value="REPLACE">Replace existing record</option>}
+                          </select>
+                        ) : (
+                          <span className="fixed-resolution">
+                            {row.status === "ALREADY_IMPORTED" ? "Already present · skip" : "Duplicate · skip"}
+                          </span>
+                        )}
+                      </label>
+                    </article>
+                  );
+                })}
+                {visibleRows.length === 0 && <div className="review-empty">No certificates match this filter.</div>}
+              </div>
+              <div className="review-pagination">
+                <span>{filteredRows.length ? `${page * rowsPerPage + 1}-${Math.min((page + 1) * rowsPerPage, filteredRows.length)} of ${filteredRows.length}` : "0 records"}</span>
+                <div>
+                  <button type="button" className="secondary" disabled={page === 0} onClick={() => setPage((current) => Math.max(0, current - 1))}>Previous</button>
+                  <span>Page {page + 1} of {pageCount}</span>
+                  <button type="button" className="secondary" disabled={page + 1 >= pageCount} onClick={() => setPage((current) => Math.min(pageCount - 1, current + 1))}>Next</button>
+                </div>
+              </div>
+            </div>
           )}
         </section>
       )}

@@ -50,6 +50,13 @@ const now = () => new Date().toISOString();
 const safeStatus = (status) =>
   String(status || "VALID").toUpperCase();
 
+const normalizedDate = (value) =>
+  value == null || value === ""
+    ? null
+    : value instanceof Date
+      ? value.toISOString().slice(0, 10)
+      : String(value).slice(0, 10);
+
 function canonicalize(value, securityNode = false) {
   if (Array.isArray(value)) {
     return `[${value.map(canonicalize).join(",")}]`;
@@ -201,9 +208,6 @@ function validatePackage(data) {
     data.participants.map((item) => item.key)
   );
 
-  const seenTokens = new Set();
-  const seenNumbers = new Set();
-
   data.events.forEach((item, index) => {
     if (!item.key || !item.name) {
       errors.push(
@@ -244,20 +248,6 @@ function validatePackage(data) {
       );
     }
 
-    if (seenTokens.has(item.verificationToken)) {
-      errors.push(
-        `Duplicate verificationToken in package: ${item.verificationToken}`
-      );
-    }
-
-    if (seenNumbers.has(item.certificateNumber)) {
-      errors.push(
-        `Duplicate certificateNumber in package: ${item.certificateNumber}`
-      );
-    }
-
-    seenTokens.add(item.verificationToken);
-    seenNumbers.add(item.certificateNumber);
   });
 
   return errors;
@@ -273,15 +263,19 @@ async function summarize(data) {
     participantsMatched: 0,
     certificatesCreated: 0,
     certificatesAlreadyImported: 0,
+    certificatesSkippedDuplicates: 0,
     conflicts: 0,
     errors: 0,
   };
 
   const conflicts = [];
+  const certificates = [];
 
   const eventMap = new Map();
   const programMap = new Map();
   const participantMap = new Map();
+  const firstByToken = new Map();
+  const firstByNumber = new Map();
 
   for (const event of data.events) {
     const result = await pool.query(
@@ -383,61 +377,154 @@ async function summarize(data) {
     }
   }
 
-  for (const certificate of data.certificates) {
+  for (const [index, certificate] of data.certificates.entries()) {
+    const duplicateTokenIndex =
+      firstByToken.get(certificate.verificationToken);
+    const duplicateNumberIndex =
+      firstByNumber.get(certificate.certificateNumber);
+    const duplicateOf =
+      duplicateTokenIndex ?? duplicateNumberIndex;
+
+    if (!firstByToken.has(certificate.verificationToken)) {
+      firstByToken.set(certificate.verificationToken, index);
+    }
+    if (!firstByNumber.has(certificate.certificateNumber)) {
+      firstByNumber.set(certificate.certificateNumber, index);
+    }
+
+    const duplicate = duplicateOf !== undefined;
+    const first = duplicate ? data.certificates[duplicateOf] : null;
+    const exactDuplicate = duplicate &&
+      first.verificationToken === certificate.verificationToken &&
+      first.certificateNumber === certificate.certificateNumber &&
+      first.participantKey === certificate.participantKey &&
+      first.programKey === certificate.programKey &&
+      (first.issuedDate || null) === (certificate.issuedDate || null) &&
+      safeStatus(first.status) === safeStatus(certificate.status);
+
     const result = await pool.query(
       `
       SELECT *
       FROM certificates
       WHERE verification_token = $1
-      LIMIT 1
+         OR certificate_number = $2
+      LIMIT 2
       `,
-      [certificate.verificationToken]
+      [certificate.verificationToken, certificate.certificateNumber]
     );
 
     const existing = result.rows[0];
+    let databaseStatus = "NEW";
+    let reason = "No matching certificate exists.";
+    let existingCertificateNumber;
+    let replaceable = false;
 
-    if (!existing) {
+    if (existing) {
+      const participantId = participantMap.get(certificate.participantKey);
+      const programId = programMap.get(certificate.programKey);
+      const matches =
+        existing.certificate_number === certificate.certificateNumber &&
+        existing.verification_token === certificate.verificationToken &&
+        existing.participant_id === participantId &&
+        existing.program_id === programId &&
+        normalizedDate(existing.issued_date) === normalizedDate(certificate.issuedDate) &&
+        existing.status === safeStatus(certificate.status);
+
+      if (matches) {
+        databaseStatus = "ALREADY_IMPORTED";
+        reason = "This exact certificate is already in the verification database.";
+        summary.certificatesAlreadyImported++;
+      } else {
+        databaseStatus = "CONFLICT";
+        reason = "The token or certificate number is already used by different certificate data.";
+        existingCertificateNumber = existing.certificate_number;
+        replaceable = result.rows.length === 1;
+      }
+    } else if (!duplicate) {
       summary.certificatesCreated++;
-      continue;
     }
 
-    const participantId =
-      participantMap.get(
-        certificate.participantKey
-      );
+    const status = duplicate
+      ? exactDuplicate ? "DUPLICATE_IN_PACKAGE" : "CONFLICT_IN_PACKAGE"
+      : databaseStatus;
+    const packageReason = exactDuplicate
+      ? `Exact duplicate of package row ${duplicateOf + 1}.`
+      : duplicate
+        ? `Token or certificate number conflicts with package row ${duplicateOf + 1}.`
+        : reason;
+    const row = {
+      index,
+      certificateNumber: certificate.certificateNumber,
+      verificationToken: certificate.verificationToken,
+      participantKey: certificate.participantKey,
+      programKey: certificate.programKey,
+      status,
+      databaseStatus,
+      reason: duplicate && databaseStatus === "CONFLICT"
+        ? `${packageReason} ${reason}`
+        : packageReason,
+      existingCertificateNumber,
+      duplicateOf,
+      replaceable,
+    };
 
-    const programId =
-      programMap.get(certificate.programKey);
+    certificates.push(row);
 
-    const matches =
-      existing.certificate_number ===
-        certificate.certificateNumber &&
-      existing.participant_id === participantId &&
-      existing.program_id === programId &&
-      existing.issued_date ===
-        (certificate.issuedDate || null) &&
-      existing.status ===
-        safeStatus(certificate.status);
-
-    if (matches) {
-      summary.certificatesAlreadyImported++;
-    } else {
+    if (exactDuplicate) {
+      summary.certificatesSkippedDuplicates++;
+    }
+    if (
+      (duplicate && !exactDuplicate) ||
+      databaseStatus === "CONFLICT"
+    ) {
       summary.conflicts++;
-
-      conflicts.push({
-        status: "CONFLICT",
-        verificationToken:
-          certificate.verificationToken,
-        reason:
-          "Existing certificate data differs from imported certificate",
-      });
+      conflicts.push(row);
     }
   }
 
   return {
     summary,
     conflicts,
+    certificates,
   };
+}
+
+function unpackImportRequest(body) {
+  if (body?.package && typeof body.package === "object") {
+    return {
+      data: body.package,
+      options: body.options || {},
+    };
+  }
+
+  return { data: body, options: {} };
+}
+
+function plannedAction(row, options) {
+  const plan = options?.certificateActions?.find(
+    (item) =>
+      item.index === row.index &&
+      item.verificationToken === row.verificationToken &&
+      item.certificateNumber === row.certificateNumber
+  );
+
+  if (
+    row.databaseStatus === "NEW" &&
+    ["NEW", "DUPLICATE_IN_PACKAGE", "CONFLICT_IN_PACKAGE"].includes(row.status) &&
+    plan?.action === "IMPORT"
+  ) {
+    return "IMPORT";
+  }
+
+  if (
+    row.databaseStatus === "CONFLICT" &&
+    row.replaceable &&
+    plan?.action === "REPLACE"
+  ) {
+    return "REPLACE";
+  }
+
+  return "SKIP";
 }
 
 function requireAdmin(req, res, next) {
@@ -460,11 +547,10 @@ app.post(
   upload.single("file"),
   async (req, res) => {
     try {
-      const data = req.file
-        ? JSON.parse(
-            req.file.buffer.toString("utf8")
-          )
-        : req.body;
+      const request = req.file
+        ? { data: JSON.parse(req.file.buffer.toString("utf8")), options: {} }
+        : unpackImportRequest(req.body);
+      const { data } = request;
 
       const security =
         requireSignedPackage(data, res);
@@ -493,6 +579,7 @@ app.post(
         },
         summary: result.summary,
         conflicts: result.conflicts,
+        certificates: result.certificates,
       });
     } catch (error) {
       console.error(error);
@@ -519,25 +606,21 @@ app.post(
     const client = await pool.connect();
 
     try {
-      const data = req.file
-        ? JSON.parse(
-            req.file.buffer.toString("utf8")
-          )
-        : req.body;
+      const request = req.file
+        ? { data: JSON.parse(req.file.buffer.toString("utf8")), options: {} }
+        : unpackImportRequest(req.body);
+      const { data, options } = request;
 
       const security =
         requireSignedPackage(data, res);
 
       if (!security) {
-        client.release();
         return;
       }
 
       const errors = validatePackage(data);
 
       if (errors.length) {
-        client.release();
-
         return res.status(400).json({
           status: "INVALID",
           errors,
@@ -545,16 +628,70 @@ app.post(
       }
 
       const preview = await summarize(data);
+      const selectedCertificates = [];
+      const selectedTokens = new Set();
+      const selectedNumbers = new Set();
 
-      if (preview.summary.conflicts) {
-        client.release();
+      for (const row of preview.certificates) {
+        const action = plannedAction(row, options);
+        if (
+          action === "SKIP" ||
+          selectedTokens.has(row.verificationToken) ||
+          selectedNumbers.has(row.certificateNumber)
+        ) {
+          continue;
+        }
 
-        return res.status(409).json({
-          status: "CONFLICTS",
+        selectedTokens.add(row.verificationToken);
+        selectedNumbers.add(row.certificateNumber);
+        selectedCertificates.push({ ...row, action });
+      }
+
+      if (!selectedCertificates.length) {
+        return res.status(400).json({
+          status: "NOTHING_SELECTED",
+          message: "Select at least one new certificate or a replaceable conflict.",
           summary: preview.summary,
           conflicts: preview.conflicts,
+          certificates: preview.certificates,
         });
       }
+
+      const selectedProgramKeys = new Set(
+        selectedCertificates.map((row) => row.programKey)
+      );
+      const selectedParticipantKeys = new Set(
+        selectedCertificates.map((row) => row.participantKey)
+      );
+      const selectedPrograms = data.programs.filter((item) =>
+        selectedProgramKeys.has(item.key)
+      );
+      const selectedEventKeys = new Set(
+        selectedPrograms.map((item) => item.eventKey)
+      );
+      const selectedEvents = data.events.filter((item) =>
+        selectedEventKeys.has(item.key)
+      );
+      const selectedParticipants = data.participants.filter((item) =>
+        selectedParticipantKeys.has(item.key)
+      );
+
+      const importedSummary = {
+        ...preview.summary,
+        eventsCreated: 0,
+        eventsMatched: 0,
+        programsCreated: 0,
+        programsMatched: 0,
+        participantsCreated: 0,
+        participantsMatched: 0,
+        certificatesCreated: 0,
+        certificatesReplaced: 0,
+        certificatesAlreadyImported: preview.certificates.filter((row) =>
+          row.status === "ALREADY_IMPORTED"
+        ).length,
+        certificatesSkipped: preview.certificates.length - selectedCertificates.length,
+        conflicts: preview.conflicts.length,
+      };
 
       await client.query("BEGIN");
 
@@ -564,7 +701,7 @@ app.post(
 
       /* EVENTS */
 
-      for (const event of data.events) {
+      for (const event of selectedEvents) {
         const existingResult =
           await client.query(
             `
@@ -631,6 +768,9 @@ app.post(
             );
 
           row = result.rows[0];
+          importedSummary.eventsCreated++;
+        } else {
+          importedSummary.eventsMatched++;
         }
 
         eventMap.set(event.key, row.id);
@@ -638,7 +778,7 @@ app.post(
 
       /* PROGRAMS */
 
-      for (const program of data.programs) {
+      for (const program of selectedPrograms) {
         const existingResult =
           await client.query(
             `
@@ -695,6 +835,9 @@ app.post(
             );
 
           row = result.rows[0];
+          importedSummary.programsCreated++;
+        } else {
+          importedSummary.programsMatched++;
         }
 
         programMap.set(
@@ -705,7 +848,7 @@ app.post(
 
       /* PARTICIPANTS */
 
-      for (const participant of data.participants) {
+      for (const participant of selectedParticipants) {
         const existingResult =
           await client.query(
             `
@@ -743,6 +886,9 @@ app.post(
             );
 
           row = result.rows[0];
+          importedSummary.participantsCreated++;
+        } else {
+          importedSummary.participantsMatched++;
         }
 
         participantMap.set(
@@ -753,25 +899,57 @@ app.post(
 
       /* CERTIFICATES */
 
-      for (const certificate of data.certificates) {
+      for (const selected of selectedCertificates) {
+        const certificate = data.certificates[selected.index];
         const existingResult =
           await client.query(
             `
-            SELECT id
+            SELECT id, certificate_number, verification_token
             FROM certificates
             WHERE verification_token = $1
-            LIMIT 1
+               OR certificate_number = $2
+            FOR UPDATE
             `,
-            [certificate.verificationToken]
+            [certificate.verificationToken, certificate.certificateNumber]
           );
 
-        const existing =
-          existingResult.rows[0];
+        const existingRows = existingResult.rows;
 
-        if (!existing) {
+        if (selected.action === "REPLACE") {
+          if (existingRows.length !== 1) {
+            importedSummary.certificatesSkipped++;
+            continue;
+          }
+
+          const stamp = now();
+          await client.query(
+            `
+            UPDATE certificates
+            SET certificate_number = $1,
+                verification_token = $2,
+                participant_id = $3,
+                program_id = $4,
+                issued_date = $5,
+                status = $6,
+                updated_at = $7
+            WHERE id = $8
+            `,
+            [
+              certificate.certificateNumber,
+              certificate.verificationToken,
+              participantMap.get(certificate.participantKey),
+              programMap.get(certificate.programKey),
+              certificate.issuedDate || null,
+              safeStatus(certificate.status),
+              stamp,
+              existingRows[0].id,
+            ]
+          );
+          importedSummary.certificatesReplaced++;
+        } else if (existingRows.length === 0) {
           const stamp = now();
 
-          await client.query(
+          const inserted = await client.query(
             `
             INSERT INTO certificates (
               certificate_number,
@@ -787,6 +965,8 @@ app.post(
               $1,$2,$3,$4,
               $5,$6,$7,$8
             )
+            ON CONFLICT DO NOTHING
+            RETURNING id
             `,
             [
               certificate.certificateNumber,
@@ -803,6 +983,14 @@ app.post(
               stamp,
             ]
           );
+
+          if (inserted.rowCount) {
+            importedSummary.certificatesCreated++;
+          } else {
+            importedSummary.certificatesSkipped++;
+          }
+        } else {
+          importedSummary.certificatesSkipped++;
         }
       }
 
@@ -827,7 +1015,7 @@ app.post(
           now(),
           "COMPLETED",
           JSON.stringify(
-            preview.summary
+            importedSummary
           ),
           1,
           security.algorithm,
@@ -849,7 +1037,9 @@ app.post(
           algorithm: security.algorithm,
           keyId: security.keyId,
         },
-        summary: preview.summary,
+        summary: importedSummary,
+        conflicts: preview.conflicts,
+        certificates: preview.certificates,
       });
     } catch (error) {
       try {
